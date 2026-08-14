@@ -91,11 +91,86 @@ to touch the prod bucket, it *cannot*. Configure under **Settings → Environmen
 
 | Kind | Name | Value |
 |---|---|---|
-| Secret | `SPACES_ACCESS_KEY_ID` | DO **Spaces** access key (API → Spaces Keys — *not* a DO API token) |
-| Secret | `SPACES_SECRET_ACCESS_KEY` | the paired secret |
-| Var | `SPACES_BUCKET` | Space name for that environment |
-| Var | `SPACES_REGION` | e.g. `nyc3` (endpoint is derived: `nyc3.digitaloceanspaces.com`) |
+| Secret | `AWS_ACCESS_KEY_ID` | DO **Spaces** access key (API → Spaces Keys — *not* a DO API token) |
+| Secret | `AWS_SECRET_ACCESS_KEY` | the paired secret |
+| Var | `AWS_S3_BUCKET` | Space name for that environment |
+| Var | `AWS_DEFAULT_REGION` | Spaces region, e.g. `lon1` (endpoint is derived: `lon1.digitaloceanspaces.com`) |
 | Var | `CDN_BASE_URL` | the host **this environment uploads to** — e.g. `https://cdn-staging.addressiqpro.com` / `https://cdn.addressiqpro.com` |
+
+### One-time Space setup (per environment, in DigitalOcean)
+
+1. Create the Space (names are globally unique — e.g. `addressiq-cdn-staging`,
+   `addressiq-cdn-prod`). Use the same region for both.
+2. Enable its **CDN**, attach the subdomain, point the CNAME at the CDN endpoint.
+3. Create a **Spaces key** and fill in the table above. Note the endpoint the
+   workflow derives from `AWS_DEFAULT_REGION` is the **origin**
+   (`lon1.digitaloceanspaces.com`), *not* the CDN hostname in `CDN_BASE_URL` —
+   the verify step reads bytes back through the origin so a stale edge cannot
+   mask a bad upload.
+4. **Set a CORS rule on the Space** — see below. Skipping this ships a dead CDN.
+5. Run **CDN** with `dry_run: true` to validate before anything is written.
+
+#### ⚠ CORS is required, and its absence fails silently
+
+The SDKs load the widget with `crossorigin="anonymous"`, which SRI requires — and
+that makes the browser issue a **CORS** request. Spaces sends no
+`Access-Control-Allow-Origin` header by default, so the fetch is rejected, the
+integrity check never runs, and every SDK **silently falls back to its bundled
+widget**. The CDN looks perfectly healthy to `curl` and is dead in browsers.
+
+Under **Space → Settings → CORS Configurations**, add:
+
+| Field | Value |
+|---|---|
+| Origin | `*` |
+| Allowed Methods | `GET`, `HEAD` |
+| Access Control Max Age | `86400` |
+
+`*` is correct here: this is a public CDN serving a widget partners embed on
+their own domains, so the set of legitimate origins is not enumerable. The
+objects are public-read anyway (`--acl public-read` on upload) — CORS is not
+what protects them.
+
+Verify after the first publish — the header must be present, not merely a 200:
+
+```sh
+curl -sI -H 'Origin: https://example.com' \
+  https://cdn-staging.addressiqpro.com/v0.1.0/iqcollect.js \
+  | grep -i access-control-allow-origin
+```
+
+MinIO allows all origins by default, so a local run needs no equivalent step —
+which is exactly why a CDN bug of this kind will not reproduce locally.
+
+**The `AWS_*` names are S3 protocol config, not an AWS account.** The target is
+DigitalOcean Spaces; the credentials are Spaces keys, and every `aws` call passes
+`--endpoint-url`, so nothing reaches Amazon. `AWS_DEFAULT_REGION` holds a *Spaces*
+region (`lon1`), which is what the endpoint is derived from — an AWS region name
+like `eu-west-2` there would silently build a hostname that does not resolve.
+
+**Locally, the same names point at MinIO**, since MinIO speaks the same S3 API.
+The region is unused beyond SigV4 signing, so any value works; only the endpoint
+differs:
+
+```sh
+docker run -d -p 9000:9000 -e MINIO_ROOT_USER=minioadmin \
+  -e MINIO_ROOT_PASSWORD=minioadmin minio/minio server /data
+
+export AWS_ACCESS_KEY_ID=minioadmin
+export AWS_SECRET_ACCESS_KEY=minioadmin
+export AWS_DEFAULT_REGION=us-east-1
+export AWS_S3_BUCKET=addressiq-cdn-local
+# The workflow derives its endpoint from the region; locally, override it:
+export AWS_ENDPOINT_URL=http://localhost:9000   # aws-cli v2.13+
+```
+
+Staging and production are DO Spaces; only local dev uses MinIO. Never point a
+local run at a Spaces endpoint — production prefixes are immutable.
+
+⚠ Because these are the standard `AWS_*` names, anything in your shell or in a
+CI job that links the AWS SDK picks them up implicitly. Export them in a scoped
+shell rather than a login profile, so a stray `aws` command cannot reach the
+production Space by ambient default.
 
 The six `*_ADDRESSIQ_*_BASE_URL` build vars and `GOOGLE_MAPS_SDK_KEY` stay at
 **repo** level: the bundle bakes *both* host sets in and switches at runtime, so
