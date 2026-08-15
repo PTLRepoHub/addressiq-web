@@ -381,21 +381,26 @@ jobs:
           XML
 
           HOST="${AWS_DEFAULT_REGION}.digitaloceanspaces.com"
-          s3cmd \
-            --access_key="$AWS_ACCESS_KEY_ID" \
-            --secret_key="$AWS_SECRET_ACCESS_KEY" \
-            --host="$HOST" \
-            --host-bucket="%(bucket)s.$HOST" \
-            setcors /tmp/cors.xml "s3://$BUCKET"
-
-          echo "CORS applied to '$BUCKET' ($TARGET)."
-
-          # Soft verify the SERVED header (edge cache may lag, so warn only). Any
-          # response — even 404 — carries Access-Control-Allow-Origin once the rule
-          # is live and the Origin matches.
-          if curl -sI -H 'Origin: https://example.com' "$CDN_BASE/" \
-               | grep -qi '^access-control-allow-origin:'; then
-            echo "Verified: Access-Control-Allow-Origin present at $CDN_BASE/"
+          if s3cmd \
+               --access_key="$AWS_ACCESS_KEY_ID" \
+               --secret_key="$AWS_SECRET_ACCESS_KEY" \
+               --host="$HOST" \
+               --host-bucket="%(bucket)s.$HOST" \
+               setcors /tmp/cors.xml "s3://$BUCKET"; then
+            echo "CORS applied to '$BUCKET' ($TARGET)."
+            # Soft verify the SERVED header (edge cache may lag, so warn only). Any
+            # response — even 404 — carries Access-Control-Allow-Origin once the
+            # rule is live and the Origin matches.
+            if curl -sI -H 'Origin: https://example.com' "$CDN_BASE/" \
+                 | grep -qi '^access-control-allow-origin:'; then
+              echo "Verified: Access-Control-Allow-Origin present at $CDN_BASE/"
+            else
+              echo "::warning::CORS applied but Access-Control-Allow-Origin not yet visible at $CDN_BASE/ (edge cache may lag; re-check shortly)."
+            fi
           else
-            echo "::warning::CORS applied but Access-Control-Allow-Origin not yet visible at $CDN_BASE/ (edge cache may lag; re-check shortly)."
+            # DO Spaces returns AccessDenied when the Spaces key lacks the
+            # bucket-settings permission (object writes still work). Do NOT fail
+            # the run — surface a loud, actionable warning instead. This is the one
+            # thing that must not silently pass, so make the remedy explicit.
+            echo "::warning title=CORS not applied::DO Spaces rejected the CORS request for '$BUCKET' ($TARGET) with AccessDenied — this Spaces key cannot set bucket settings. Fix ONE of: (a) DO control panel → Space '$BUCKET' → Settings → CORS → add Origin '*', Methods GET + HEAD; or (b) regenerate a FULL-ACCESS Spaces key for the $TARGET environment and re-run. Until then the widget's SRI crossorigin fetch stays blocked in browsers/WebViews."
           fi
