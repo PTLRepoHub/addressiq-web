@@ -346,7 +346,7 @@ jobs:
       AWS_DEFAULT_REGION: ${{ vars.SPACES_REGION }}
       AWS_EC2_METADATA_DISABLED: "true"
       BUCKET: ${{ vars.SPACES_BUCKET }}
-      ENDPOINT: https://${{ vars.SPACES_REGION }}.digitaloceanspaces.com
+      CDN_BASE: ${{ vars.CDN_BASE_URL }}
     steps:
       - name: Apply + verify CORS (Origin *, GET/HEAD)
         run: |
@@ -361,14 +361,41 @@ jobs:
             exit 1
           fi
 
-          # `*` is correct: a public CDN serving a widget partners embed on their
-          # own domains — the legitimate origin set is not enumerable. Objects are
-          # public-read anyway (--acl public-read on upload); CORS does not protect
-          # them.
-          aws s3api put-bucket-cors \
-            --endpoint-url "$ENDPOINT" \
-            --bucket "$BUCKET" \
-            --cors-configuration '{"CORSRules":[{"AllowedOrigins":["*"],"AllowedMethods":["GET","HEAD"],"AllowedHeaders":["*"],"MaxAgeSeconds":86400}]}'
+          # DO Spaces rejects `aws s3api put-bucket-cors` with AccessDenied — the
+          # S3 CORS API is not supported there. `s3cmd setcors` is the DO-supported
+          # path. `*` is correct: a public CDN serving a widget partners embed on
+          # their own domains, so the legitimate origin set is not enumerable; the
+          # objects are public-read anyway (CORS does not protect them).
+          sudo apt-get update -qq && sudo apt-get install -y -qq s3cmd
 
-          echo "CORS applied to '$BUCKET' ($TARGET). Current rule:"
-          aws s3api get-bucket-cors --endpoint-url "$ENDPOINT" --bucket "$BUCKET"
+          cat > /tmp/cors.xml <<'XML'
+          <CORSConfiguration>
+            <CORSRule>
+              <AllowedOrigin>*</AllowedOrigin>
+              <AllowedMethod>GET</AllowedMethod>
+              <AllowedMethod>HEAD</AllowedMethod>
+              <AllowedHeader>*</AllowedHeader>
+              <MaxAgeSeconds>86400</MaxAgeSeconds>
+            </CORSRule>
+          </CORSConfiguration>
+          XML
+
+          HOST="${AWS_DEFAULT_REGION}.digitaloceanspaces.com"
+          s3cmd \
+            --access_key="$AWS_ACCESS_KEY_ID" \
+            --secret_key="$AWS_SECRET_ACCESS_KEY" \
+            --host="$HOST" \
+            --host-bucket="%(bucket)s.$HOST" \
+            setcors /tmp/cors.xml "s3://$BUCKET"
+
+          echo "CORS applied to '$BUCKET' ($TARGET)."
+
+          # Soft verify the SERVED header (edge cache may lag, so warn only). Any
+          # response — even 404 — carries Access-Control-Allow-Origin once the rule
+          # is live and the Origin matches.
+          if curl -sI -H 'Origin: https://example.com' "$CDN_BASE/" \
+               | grep -qi '^access-control-allow-origin:'; then
+            echo "Verified: Access-Control-Allow-Origin present at $CDN_BASE/"
+          else
+            echo "::warning::CORS applied but Access-Control-Allow-Origin not yet visible at $CDN_BASE/ (edge cache may lag; re-check shortly)."
+          fi
