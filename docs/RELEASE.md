@@ -93,6 +93,7 @@ to touch the prod bucket, it *cannot*. Configure under **Settings → Environmen
 |---|---|---|
 | Secret | `AWS_ACCESS_KEY_ID` | DO **Spaces** access key (API → Spaces Keys — *not* a DO API token) |
 | Secret | `AWS_SECRET_ACCESS_KEY` | the paired secret |
+| Secret | `GOOGLE_MAPS_SDK_KEY` | the Maps JS key for that environment (environment-scoped — see below) |
 | Var | `AWS_S3_BUCKET` | Space name for that environment |
 | Var | `AWS_DEFAULT_REGION` | Spaces region, e.g. `lon1` (endpoint is derived: `lon1.digitaloceanspaces.com`) |
 | Var | `CDN_BASE_URL` | the host **this environment uploads to** — e.g. `https://cdn-staging.addressiqpro.com` / `https://cdn.addressiqpro.com` |
@@ -172,10 +173,24 @@ CI job that links the AWS SDK picks them up implicitly. Export them in a scoped
 shell rather than a login profile, so a stray `aws` command cannot reach the
 production Space by ambient default.
 
-The six `*_ADDRESSIQ_*_BASE_URL` build vars and `GOOGLE_MAPS_SDK_KEY` stay at
-**repo** level: the bundle bakes *both* host sets in and switches at runtime, so
-the artifact is identical for staging and production. Only *where it is uploaded*
+**`GOOGLE_MAPS_SDK_KEY` is environment-scoped** (`cdn.yml`), so a staging build
+bakes the staging key and a production build the production one — the two bundles
+are deliberately **not** byte-identical, which is fine because they are uploaded
+to different CDNs and hashed independently.
+
+⚠ **Any workflow that builds a shippable bundle must therefore bind to an
+environment**, or the secret resolves to an empty string and ships a widget whose
+Maps autocomplete silently does nothing. `release.yml` and `widget-fanout.yml`
+are both pinned to `environment: production` for exactly this reason — and
+`check-config` asserts it worked.
+
+The six `*_ADDRESSIQ_*_BASE_URL` build vars stay at **repo** level: the bundle
+bakes *both* host sets in and switches at runtime. Only *where it is uploaded*
 differs.
+
+> **The Maps key baked into the CDN bundle is public.** Anyone can read it out of
+> the served JS — that is by design. Restrict it in the Google Cloud Console (HTTP
+> referrer + API restrictions); do not treat it as a secret.
 
 **Why production publishes on `release: published`, not a branch push.** That same
 event runs `widget-fanout.yml`, which writes `.widget-version` + `.widget-integrity`

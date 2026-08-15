@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.5.3](https://github.com/PTLRepoHub/addressiq-web/compare/v0.5.2...v0.5.3) (2026-07-12)
+
+
+### Bug Fixes
+
+* **fanout:** vendor a key-free widget bundle into Flutter for pub.dev ([#18](https://github.com/PTLRepoHub/addressiq-web/issues/18)) ([c32ebac](https://github.com/PTLRepoHub/addressiq-web/commit/c32ebacfad2888b19d8ea6ff69920d066645b78c))
+
+## [0.5.2](https://github.com/PTLRepoHub/addressiq-web/compare/v0.5.1...v0.5.2) (2026-07-12)
+
+
+### Bug Fixes
+
+* remove embedded country/state lists — reference data is backend-owned ([#16](https://github.com/PTLRepoHub/addressiq-web/issues/16)) ([49d84fb](https://github.com/PTLRepoHub/addressiq-web/commit/49d84fbe06b3a5391c48d6f695b575ba8ce046ff))
+
+## [0.5.1](https://github.com/PTLRepoHub/addressiq-web/compare/v0.5.0...v0.5.1) (2026-07-12)
+
+
+### Bug Fixes
+
+* bake GOOGLE_MAPS_SDK_KEY into the npm and fanned-out bundles ([#14](https://github.com/PTLRepoHub/addressiq-web/issues/14)) ([51dc339](https://github.com/PTLRepoHub/addressiq-web/commit/51dc3394317e64dd4be67196059f7757629aef2c))
+
+## [0.5.0](https://github.com/PTLRepoHub/addressiq-web/compare/v0.4.2...v0.5.0) (2026-07-12)
+
+
+### Features
+
+* per-environment build config and two-environment CDN publish ([#12](https://github.com/PTLRepoHub/addressiq-web/issues/12)) ([05d7a91](https://github.com/PTLRepoHub/addressiq-web/commit/05d7a91acd78fca48b498d7d43882219719780bb))
+
 ## [0.4.2](https://github.com/PTLRepoHub/addressiq-web/compare/v0.4.1...v0.4.2) (2026-07-12)
 
 
