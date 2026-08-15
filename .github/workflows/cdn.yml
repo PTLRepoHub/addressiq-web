@@ -14,18 +14,9 @@ name: CDN
 # is not merely *configured* not to write to the prod bucket — it *cannot*.
 # Configure per environment (Settings → Environments):
 #
-#   Secrets: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY   (DO **Spaces** keys, not
-#                                an AWS account and not a DO API token)
-#            GOOGLE_MAPS_SDK_KEY                        (per-environment Maps key)
-#   Vars:    AWS_DEFAULT_REGION, AWS_S3_BUCKET, CDN_BASE_URL
-#
-# ⚠ The AWS_* names are the S3 *protocol* config, NOT an AWS account. The target
-# is DigitalOcean Spaces: the credentials are Spaces keys and every call below
-# passes --endpoint-url, so nothing ever reaches Amazon. AWS_DEFAULT_REGION is a
-# Spaces region (`lon1`), which is why the endpoint is derived from it.
-#
-# The same names drive local publishing against MinIO — see
-# addressiq-web/docs/RELEASE.md §2b for the endpoint override that needs.
+#   Secrets: SPACES_ACCESS_KEY_ID, SPACES_SECRET_ACCESS_KEY   (DO **Spaces** keys)
+#            GOOGLE_MAPS_SDK_KEY                              (per-environment Maps key)
+#   Vars:    SPACES_BUCKET, SPACES_REGION, CDN_BASE_URL
 #
 # GOOGLE_MAPS_SDK_KEY is environment-scoped, so a staging build bakes the staging
 # Maps key and a production build bakes the production one. NOTE this makes the
@@ -99,14 +90,12 @@ jobs:
 
     env:
       TARGET: ${{ github.event_name == 'release' && 'production' || github.event.inputs.target || 'staging' }}
-      # These are DigitalOcean Spaces keys, not AWS ones — aws-cli is only the
-      # S3 transport. See the header note.
-      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
-      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-      AWS_DEFAULT_REGION: ${{ vars.AWS_DEFAULT_REGION }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.SPACES_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.SPACES_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: ${{ vars.SPACES_REGION }}
       AWS_EC2_METADATA_DISABLED: "true"
-      BUCKET: ${{ vars.AWS_S3_BUCKET }}
-      ENDPOINT: https://${{ vars.AWS_DEFAULT_REGION }}.digitaloceanspaces.com
+      BUCKET: ${{ vars.SPACES_BUCKET }}
+      ENDPOINT: https://${{ vars.SPACES_REGION }}.digitaloceanspaces.com
       # The host THIS run uploads to — environment-scoped, so it is the staging
       # CDN on a staging run and the production CDN on a release.
       CDN_BASE: ${{ vars.CDN_BASE_URL }}
@@ -122,12 +111,12 @@ jobs:
           set -euo pipefail
           echo "Target environment: $TARGET"
           missing=""
-          [ -n "${BUCKET:-}" ] || missing="$missing vars.AWS_S3_BUCKET"
-          [ -n "${AWS_DEFAULT_REGION:-}" ] || missing="$missing vars.AWS_DEFAULT_REGION"
+          [ -n "${BUCKET:-}" ] || missing="$missing vars.SPACES_BUCKET"
+          [ -n "${AWS_DEFAULT_REGION:-}" ] || missing="$missing vars.SPACES_REGION"
           [ -n "${CDN_BASE:-}" ] || missing="$missing vars.CDN_BASE_URL"
           if [ "${{ github.event.inputs.dry_run }}" != "true" ]; then
-            [ -n "${AWS_ACCESS_KEY_ID:-}" ] || missing="$missing secrets.AWS_ACCESS_KEY_ID"
-            [ -n "${AWS_SECRET_ACCESS_KEY:-}" ] || missing="$missing secrets.AWS_SECRET_ACCESS_KEY"
+            [ -n "${AWS_ACCESS_KEY_ID:-}" ] || missing="$missing secrets.SPACES_ACCESS_KEY_ID"
+            [ -n "${AWS_SECRET_ACCESS_KEY:-}" ] || missing="$missing secrets.SPACES_SECRET_ACCESS_KEY"
           fi
           if [ -n "$missing" ]; then
             echo "::error::missing config in the '$TARGET' environment:$missing" >&2
