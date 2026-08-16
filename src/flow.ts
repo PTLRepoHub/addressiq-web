@@ -465,6 +465,10 @@ export class FlowController {
       this.config.submit,
       () => this.config.onClose(),
       (_address: AddressData) => { this.terminalOutcome = 'collected'; this.stage = 'success'; this.render(); },
+      // Back goes to whatever opened the form: the address book when the user
+      // has saved addresses, otherwise the "verify where you live" screen the
+      // empty book skipped past.
+      () => { this.stage = this.addresses.length > 0 ? 'book' : 'live'; this.render(); },
     );
     void form.start();
   }

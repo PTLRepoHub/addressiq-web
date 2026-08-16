@@ -109,6 +109,12 @@ export class CollectForm {
   private readonly onCancel: () => void;
   /** Called after a successful collect so the flow can show its unified success. */
   private readonly onComplete?: (address: AddressData) => void;
+  /**
+   * Step 1 has no previous step of its own, so without this the only way out of
+   * the collect form is the header `✕` — there is no route back to the screen
+   * that opened it. The flow supplies it; when absent, step 1 shows no Back.
+   */
+  private readonly onBack?: () => void;
   private readonly state: State = {
     formattedAddress: '',
     country: '',
@@ -146,12 +152,14 @@ export class CollectForm {
     submitFn: SubmitFn,
     onCancel: () => void,
     onComplete?: (address: AddressData) => void,
+    onBack?: () => void,
   ) {
     this.mount = mount;
     this.config = config;
     this.submitFn = submitFn;
     this.onCancel = onCancel;
     this.onComplete = onComplete;
+    this.onBack = onBack;
   }
 
   async start(): Promise<void> {
@@ -269,7 +277,7 @@ export class CollectForm {
       body.appendChild(manual);
     }
 
-    body.appendChild(this.footer('Continue', () => this.continueFromAddress()));
+    body.appendChild(this.footer('Continue', () => this.continueFromAddress(), this.onBack));
   }
 
   private renderStreetView(body: HTMLElement): void {
