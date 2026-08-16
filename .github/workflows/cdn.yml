@@ -69,6 +69,10 @@ on:
         description: "Build, hash and diff against the CDN, but upload nothing"
         type: boolean
         default: true
+      cors_only:
+        description: "Only (re)apply the bucket CORS rule; skip build + upload. Set dry_run=false. Use for production, whose objects are immutable."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -82,6 +86,10 @@ jobs:
   publish:
     name: Publish to Spaces (${{ github.event_name == 'release' && 'production' || github.event.inputs.target || 'staging' }})
     runs-on: ubuntu-latest
+    # `cors_only` runs re-apply the bucket CORS rule without touching objects —
+    # skip the whole publish (production objects are immutable, so a republish
+    # would fail the overwrite policy).
+    if: github.event.inputs.cors_only != 'true'
 
     # Binds the job to a GitHub Environment, which is what scopes the Spaces
     # credentials below. A release always targets production; a branch push
@@ -317,3 +325,82 @@ jobs:
                 console.log(`| \`${a.file}\` | \`${a.integrity}\` | ${a.bytes} |`);
             '
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The widget <script> is loaded with crossorigin="anonymous" (SRI requires it),
+  # so the browser issues a CORS request. DO Spaces sends no
+  # Access-Control-Allow-Origin by default → the fetch is rejected, the integrity
+  # check never runs, and every SDK errors / silently falls back. Making CORS part
+  # of the publish means it can never be forgotten. Idempotent — re-applies the
+  # same rule each run. Runs on every real publish (staging push, release) and on
+  # a standalone `cors_only` dispatch, which is the ONLY way to (re)apply it to
+  # production without republishing its immutable objects.
+  cors:
+    name: Ensure bucket CORS (${{ github.event_name == 'release' && 'production' || github.event.inputs.target || 'staging' }})
+    runs-on: ubuntu-latest
+    if: github.event.inputs.dry_run != 'true'
+    environment: ${{ github.event_name == 'release' && 'production' || github.event.inputs.target || 'staging' }}
+    env:
+      TARGET: ${{ github.event_name == 'release' && 'production' || github.event.inputs.target || 'staging' }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.SPACES_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.SPACES_SECRET_ACCESS_KEY }}
+      AWS_DEFAULT_REGION: ${{ vars.SPACES_REGION }}
+      AWS_EC2_METADATA_DISABLED: "true"
+      BUCKET: ${{ vars.SPACES_BUCKET }}
+      CDN_BASE: ${{ vars.CDN_BASE_URL }}
+    steps:
+      - name: Apply + verify CORS (Origin *, GET/HEAD)
+        run: |
+          set -euo pipefail
+          missing=""
+          [ -n "${BUCKET:-}" ] || missing="$missing vars.SPACES_BUCKET"
+          [ -n "${AWS_DEFAULT_REGION:-}" ] || missing="$missing vars.SPACES_REGION"
+          [ -n "${AWS_ACCESS_KEY_ID:-}" ] || missing="$missing secrets.SPACES_ACCESS_KEY_ID"
+          [ -n "${AWS_SECRET_ACCESS_KEY:-}" ] || missing="$missing secrets.SPACES_SECRET_ACCESS_KEY"
+          if [ -n "$missing" ]; then
+            echo "::error::missing config in the '$TARGET' environment:$missing" >&2
+            exit 1
+          fi
+
+          # DO Spaces rejects `aws s3api put-bucket-cors` with AccessDenied — the
+          # S3 CORS API is not supported there. `s3cmd setcors` is the DO-supported
+          # path. `*` is correct: a public CDN serving a widget partners embed on
+          # their own domains, so the legitimate origin set is not enumerable; the
+          # objects are public-read anyway (CORS does not protect them).
+          sudo apt-get update -qq && sudo apt-get install -y -qq s3cmd
+
+          cat > /tmp/cors.xml <<'XML'
+          <CORSConfiguration>
+            <CORSRule>
+              <AllowedOrigin>*</AllowedOrigin>
+              <AllowedMethod>GET</AllowedMethod>
+              <AllowedMethod>HEAD</AllowedMethod>
+              <AllowedHeader>*</AllowedHeader>
+              <MaxAgeSeconds>86400</MaxAgeSeconds>
+            </CORSRule>
+          </CORSConfiguration>
+          XML
+
+          HOST="${AWS_DEFAULT_REGION}.digitaloceanspaces.com"
+          if s3cmd \
+               --access_key="$AWS_ACCESS_KEY_ID" \
+               --secret_key="$AWS_SECRET_ACCESS_KEY" \
+               --host="$HOST" \
+               --host-bucket="%(bucket)s.$HOST" \
+               setcors /tmp/cors.xml "s3://$BUCKET"; then
+            echo "CORS applied to '$BUCKET' ($TARGET)."
+            # Soft verify the SERVED header (edge cache may lag, so warn only). Any
+            # response — even 404 — carries Access-Control-Allow-Origin once the
+            # rule is live and the Origin matches.
+            if curl -sI -H 'Origin: https://example.com' "$CDN_BASE/" \
+                 | grep -qi '^access-control-allow-origin:'; then
+              echo "Verified: Access-Control-Allow-Origin present at $CDN_BASE/"
+            else
+              echo "::warning::CORS applied but Access-Control-Allow-Origin not yet visible at $CDN_BASE/ (edge cache may lag; re-check shortly)."
+            fi
+          else
+            # DO Spaces returns AccessDenied when the Spaces key lacks the
+            # bucket-settings permission (object writes still work). Do NOT fail
+            # the run — surface a loud, actionable warning instead. This is the one
+            # thing that must not silently pass, so make the remedy explicit.
+            echo "::warning title=CORS not applied::DO Spaces rejected the CORS request for '$BUCKET' ($TARGET) with AccessDenied — this Spaces key cannot set bucket settings. Fix ONE of: (a) DO control panel → Space '$BUCKET' → Settings → CORS → add Origin '*', Methods GET + HEAD; or (b) regenerate a FULL-ACCESS Spaces key for the $TARGET environment and re-run. Until then the widget's SRI crossorigin fetch stays blocked in browsers/WebViews."
+          fi
