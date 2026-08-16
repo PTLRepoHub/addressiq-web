@@ -34,6 +34,9 @@ export interface FlowConfig {
   fetchCountries?: () => Promise<Array<{ code: string; name: string }>>;
   fetchStates?: (countryCode: string) => Promise<Array<{ code: string; name: string }>>;
   startVerification: (locationCode: string) => Promise<{ verificationId: string }>;
+  /** Whether this runtime may trigger verification. True only in a native host
+   * (mobile SDK); false in a plain browser, where the flow is collect-only. */
+  canVerify?: boolean;
   submit: CollectFormSubmit;
   onClose: () => void;
 }
@@ -366,6 +369,13 @@ export class FlowController {
   // ── Screen 4: address book ("Which address do you want to verify?") ──
   private async enterBook(): Promise<void> {
     this.stopPermissionPoll();
+    // Collect-only (plain browser): the book exists solely to pick a saved
+    // address to VERIFY, which the browser may not do. Skip it and go straight
+    // to collecting a new address.
+    if (!this.config.canVerify) {
+      this.mountCollect();
+      return;
+    }
     this.stage = 'book';
     this.busy = true;
     this.render();

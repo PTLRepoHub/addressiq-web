@@ -186,6 +186,10 @@ export class IQCollect {
       fetchCountries: () => this.fetchCountries(),
       fetchStates: (code) => this.fetchStates(code),
       startVerification: (locationCode) => this.startVerification(locationCode),
+      // Verification requires the consistent background geo-tagging only a native
+      // host can provide. In a plain browser there is no bridge, so the flow stays
+      // collect-only — no "verify a saved address" path, no verification trigger.
+      canVerify: this.bridge != null,
       submit: (input) => this.submit(input),
       onClose: () => this.close(),
     });
@@ -241,6 +245,10 @@ export class IQCollect {
    * "keep your location on" email.
    */
   async startVerification(locationCode: string): Promise<{ verificationId: string }> {
+    // Verification depends on consistent background geo-tagging only a native
+    // host can deliver. In a plain browser there is no bridge, so refuse — the
+    // same contract the public `verify.*` proxy already enforces.
+    if (this.bridge == null) throw BROWSER_VERIFICATION_NOT_SUPPORTED_ERROR;
     const res = await fetch(`${this.apiUrl}/api/v1/verifications/start`, {
       method: 'POST',
       headers: this.headers(),
