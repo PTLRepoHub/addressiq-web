@@ -74,6 +74,9 @@ export class FlowController {
   private readonly mount: HTMLElement;
   private readonly config: FlowConfig;
   private stage: Stage = 'loading';
+  /** What the terminal success screen should say: an address was just collected
+   * (no verification triggered), or a verification was actually started. */
+  private terminalOutcome: 'collected' | 'verifying' = 'collected';
   private openAccordion = 0;
   private addresses: SavedAddress[] = [];
   private busy = false;
@@ -435,6 +438,7 @@ export class FlowController {
     this.render();
     try {
       await this.config.startVerification(addr.locationCode);
+      this.terminalOutcome = 'verifying';
       this.stage = 'success';
     } catch {
       // startVerification already surfaced the error; return to the book.
@@ -460,7 +464,7 @@ export class FlowController {
       },
       this.config.submit,
       () => this.config.onClose(),
-      (_address: AddressData) => { this.stage = 'success'; this.render(); },
+      (_address: AddressData) => { this.terminalOutcome = 'collected'; this.stage = 'success'; this.render(); },
     );
     void form.start();
   }
@@ -468,8 +472,14 @@ export class FlowController {
   // ── Final success ──
   private renderSuccess(body: HTMLElement): void {
     body.appendChild(badge('check'));
-    body.appendChild(title('Verification started', "Keep your location services on for the duration of the verification. We'll email you when it's complete."));
-    body.appendChild(this.cta('Continue', () => this.config.onClose()));
+    if (this.terminalOutcome === 'verifying') {
+      body.appendChild(title('Verification started', "Keep your location services on for the duration of the verification. We'll email you when it's complete."));
+    } else {
+      // Collect-only: no verification was triggered, so don't mention location
+      // services or an email that isn't coming.
+      body.appendChild(title('Address submitted', "Thanks — your address has been saved. You're all set."));
+    }
+    body.appendChild(this.cta('Done', () => this.config.onClose()));
   }
 
   private cta(labelText: string, onClick: () => void): HTMLElement {
