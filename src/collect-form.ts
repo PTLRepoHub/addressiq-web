@@ -519,7 +519,7 @@ export class CollectForm {
     const span = el('span', '');
     span.textContent =
       this.config.business?.consentCopy ??
-      'I consent to AddressIQ collecting my address for verification.';
+      'I consent to AddressIQ collecting my address.';
     row.appendChild(cb);
     row.appendChild(span);
     body.appendChild(row);
