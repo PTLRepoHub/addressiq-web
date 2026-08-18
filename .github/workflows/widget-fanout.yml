@@ -137,9 +137,54 @@ jobs:
           path: /tmp/nokey/iqcollect.js
           if-no-files-found: error
 
+  # Staging publishes the widget with the STAGING Maps key, so its bytes — and
+  # therefore its SRI hash — differ from production's, even at the same version.
+  # A job can bind to only one environment, so the staging pin needs its own job
+  # bound to `staging`. It computes ONLY the hash; the version is the release
+  # version (the staging CDN serves it once its branch is synced + published —
+  # see cdn.yml). Used by the RN SDK, which pins the widget per deployment.
+  build-staging:
+    name: Build widget bundle (staging pin)
+    runs-on: ubuntu-latest
+    environment: staging
+    outputs:
+      integrity: ${{ steps.s.outputs.integrity }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm install
+      - name: Build with the STAGING Maps key
+        env:
+          STAGING_ADDRESSIQ_API_BASE_URL: ${{ vars.STAGING_ADDRESSIQ_API_BASE_URL }}
+          STAGING_ADDRESSIQ_INGEST_BASE_URL: ${{ vars.STAGING_ADDRESSIQ_INGEST_BASE_URL }}
+          STAGING_ADDRESSIQ_CDN_BASE_URL: ${{ vars.STAGING_ADDRESSIQ_CDN_BASE_URL }}
+          PROD_ADDRESSIQ_API_BASE_URL: ${{ vars.PROD_ADDRESSIQ_API_BASE_URL }}
+          PROD_ADDRESSIQ_INGEST_BASE_URL: ${{ vars.PROD_ADDRESSIQ_INGEST_BASE_URL }}
+          PROD_ADDRESSIQ_CDN_BASE_URL: ${{ vars.PROD_ADDRESSIQ_CDN_BASE_URL }}
+          GOOGLE_MAPS_SDK_KEY: ${{ secrets.GOOGLE_MAPS_SDK_KEY }}
+        run: npm run build
+      # Same byte-level assertion as the prod build: a missing key produces a
+      # valid build with an empty one, which would make the staging pin match
+      # the wrong bytes.
+      - name: Verify the baked config (staging Maps key present)
+        run: npm run check-config
+      - name: Generate MANIFEST.json (SRI hashes)
+        run: npm run manifest
+      - name: Resolve staging integrity
+        id: s
+        run: |
+          set -euo pipefail
+          INTEGRITY="$(node -p "
+            require('./dist/MANIFEST.json').artifacts.find(a => a.file === 'iqcollect.js').integrity
+          ")"
+          echo "integrity=$INTEGRITY" >> "$GITHUB_OUTPUT"
+          echo "staging integrity: $INTEGRITY"
+
   fanout:
     name: ${{ matrix.repo }}
-    needs: build
+    needs: [build, build-staging]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -159,9 +204,10 @@ jobs:
           - repo: addressiq-android
             dest: src/main/assets/iqcollect.js
             artifact: iqcollect
-          # RN embeds the bundle as a TS string literal rather than an asset.
+          # RN is CDN-only: it vendors NO bundle, just the per-deployment pin
+          # files (dest/artifact unused for this leg — see the Re-vendor step).
           - repo: addressiq-react-native
-            dest: src/ui/widgetBundle.ts
+            dest: ""
             artifact: iqcollect
 
     steps:
@@ -188,35 +234,35 @@ jobs:
       - name: Re-vendor
         env:
           DEST: ${{ matrix.dest }}
+          REPO: ${{ matrix.repo }}
           VERSION: ${{ needs.build.outputs.version }}
           INTEGRITY: ${{ needs.build.outputs.integrity }}
+          STAGING_INTEGRITY: ${{ needs.build-staging.outputs.integrity }}
         run: |
           set -euo pipefail
-          test -f "$DEST" || { echo "::error::$DEST missing in ${{ matrix.repo }}" >&2; exit 1; }
-          case "$DEST" in
-            *.ts)
-              # Regenerate the TS module; the string must be an exact JSON
-              # encoding of the bundle, matching the existing header.
-              node -e '
-                const fs = require("fs");
-                const js = fs.readFileSync("/tmp/widget/iqcollect.js", "utf8");
-                const out =
-                  "/* AUTO-GENERATED from @addressiq/iqcollect-web dist/iqcollect.js — do not edit. */\n" +
-                  "/* eslint-disable */\n" +
-                  "export const WIDGET_JS: string = " + JSON.stringify(js) + ";\n";
-                fs.writeFileSync(process.env.DEST, out);
-              '
-              ;;
-            *) cp /tmp/widget/iqcollect.js "$DEST" ;;
-          esac
-          printf 'v%s\n' "$VERSION" > .widget-version
-          # The SDKs bake these two into their build config and use them to load
-          # https://{cdn}/v{VERSION}/iqcollect.js with <script integrity="…">.
-          # Both describe the SAME bytes just vendored above, so the CDN copy and
-          # the bundled fallback are byte-identical by construction — and an SRI
-          # mismatch at runtime means the CDN was tampered with, not that the two
-          # drifted apart.
-          printf '%s\n' "$INTEGRITY" > .widget-integrity
+          # The SDKs load https://{cdn}/v{VERSION}/iqcollect.js with
+          # <script integrity="…"> from the pin files written below.
+          #
+          # PER DEPLOYMENT: staging and prod serve the SAME version but their
+          # bundles differ byte-for-byte (staging vs prod Maps key), so the SRI
+          # hashes differ.
+          if [ "$REPO" = "addressiq-react-native" ]; then
+            # RN is CDN-only — it vendors no bundle and selects the pin by
+            # deployment, reading the per-env files. No $DEST to write.
+            printf 'v%s\n' "$VERSION"           > .widget-version-prod
+            printf '%s\n'  "$INTEGRITY"         > .widget-integrity-prod
+            printf 'v%s\n' "$VERSION"           > .widget-version-staging
+            printf '%s\n'  "$STAGING_INTEGRITY" > .widget-integrity-staging
+            # Clean up anything a pre-CDN release left behind.
+            rm -f .widget-version .widget-integrity src/ui/widgetBundle.ts
+          else
+            # The other SDKs vendor the bundle (offline fallback) and read the
+            # single legacy pin (the prod copy the CDN serves).
+            test -f "$DEST" || { echo "::error::$DEST missing in $REPO" >&2; exit 1; }
+            cp /tmp/widget/iqcollect.js "$DEST"
+            printf 'v%s\n' "$VERSION"   > .widget-version
+            printf '%s\n'  "$INTEGRITY" > .widget-integrity
+          fi
 
       - name: Anything to do?
         id: diff
@@ -242,7 +288,8 @@ jobs:
             Re-vendors `${{ matrix.dest }}` from
             [`@addressiq/iqcollect-web` v${{ needs.build.outputs.version }}](https://github.com/${{ github.repository }}/releases/tag/v${{ needs.build.outputs.version }}).
 
-            `.widget-version` updated to `v${{ needs.build.outputs.version }}`.
+            Widget pin updated to `v${{ needs.build.outputs.version }}` (per-deployment
+            for `addressiq-react-native`: distinct staging/prod SRI hashes).
 
             Generated by `widget-fanout.yml` in `${{ github.repository }}`.
           labels: widget-sync
