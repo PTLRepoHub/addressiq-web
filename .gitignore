@@ -4,3 +4,11 @@ dist/
 .rollup.cache/
 .turbo/
 *.log
+
+# ── Local development environment ────────────────────────────────────────────
+# Real values (a local Google Maps key, dev API/ingest hosts) live in .env and
+# are NEVER committed. Publishing credentials belong in the GitHub Environment
+# for the target (docs/RELEASE.md §2b), never in a file here.
+.env
+.env.*
+!.env.example

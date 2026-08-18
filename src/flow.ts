@@ -34,6 +34,9 @@ export interface FlowConfig {
   fetchCountries?: () => Promise<Array<{ code: string; name: string }>>;
   fetchStates?: (countryCode: string) => Promise<Array<{ code: string; name: string }>>;
   startVerification: (locationCode: string) => Promise<{ verificationId: string }>;
+  /** Whether this runtime may trigger verification. True only in a native host
+   * (mobile SDK); false in a plain browser, where the flow is collect-only. */
+  canVerify?: boolean;
   submit: CollectFormSubmit;
   onClose: () => void;
 }
@@ -71,6 +74,9 @@ export class FlowController {
   private readonly mount: HTMLElement;
   private readonly config: FlowConfig;
   private stage: Stage = 'loading';
+  /** What the terminal success screen should say: an address was just collected
+   * (no verification triggered), or a verification was actually started. */
+  private terminalOutcome: 'collected' | 'verifying' = 'collected';
   private openAccordion = 0;
   private addresses: SavedAddress[] = [];
   private busy = false;
@@ -366,6 +372,13 @@ export class FlowController {
   // ── Screen 4: address book ("Which address do you want to verify?") ──
   private async enterBook(): Promise<void> {
     this.stopPermissionPoll();
+    // Collect-only (plain browser): the book exists solely to pick a saved
+    // address to VERIFY, which the browser may not do. Skip it and go straight
+    // to collecting a new address.
+    if (!this.config.canVerify) {
+      this.mountCollect();
+      return;
+    }
     this.stage = 'book';
     this.busy = true;
     this.render();
@@ -425,6 +438,7 @@ export class FlowController {
     this.render();
     try {
       await this.config.startVerification(addr.locationCode);
+      this.terminalOutcome = 'verifying';
       this.stage = 'success';
     } catch {
       // startVerification already surfaced the error; return to the book.
@@ -450,7 +464,11 @@ export class FlowController {
       },
       this.config.submit,
       () => this.config.onClose(),
-      (_address: AddressData) => { this.stage = 'success'; this.render(); },
+      (_address: AddressData) => { this.terminalOutcome = 'collected'; this.stage = 'success'; this.render(); },
+      // Back goes to whatever opened the form: the address book when the user
+      // has saved addresses, otherwise the "verify where you live" screen the
+      // empty book skipped past.
+      () => { this.stage = this.addresses.length > 0 ? 'book' : 'live'; this.render(); },
     );
     void form.start();
   }
@@ -458,8 +476,14 @@ export class FlowController {
   // ── Final success ──
   private renderSuccess(body: HTMLElement): void {
     body.appendChild(badge('check'));
-    body.appendChild(title('Verification started', "Keep your location services on for the duration of the verification. We'll email you when it's complete."));
-    body.appendChild(this.cta('Continue', () => this.config.onClose()));
+    if (this.terminalOutcome === 'verifying') {
+      body.appendChild(title('Verification started', "Keep your location services on for the duration of the verification. We'll email you when it's complete."));
+    } else {
+      // Collect-only: no verification was triggered, so don't mention location
+      // services or an email that isn't coming.
+      body.appendChild(title('Address submitted', "Thanks — your address has been saved. You're all set."));
+    }
+    body.appendChild(this.cta('Done', () => this.config.onClose()));
   }
 
   private cta(labelText: string, onClick: () => void): HTMLElement {

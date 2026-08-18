@@ -41,8 +41,6 @@ type SubmitFn = (input: {
   streetviewPanoId?: string;
 }) => Promise<AddressData>;
 
-const COLORS = ['White', 'Brown', 'Blue', 'Red', 'Grey', 'Yellow', 'Green', 'Cream'];
-
 
 
 let mapsLoading: Promise<void> | null = null;
@@ -111,6 +109,12 @@ export class CollectForm {
   private readonly onCancel: () => void;
   /** Called after a successful collect so the flow can show its unified success. */
   private readonly onComplete?: (address: AddressData) => void;
+  /**
+   * Step 1 has no previous step of its own, so without this the only way out of
+   * the collect form is the header `✕` — there is no route back to the screen
+   * that opened it. The flow supplies it; when absent, step 1 shows no Back.
+   */
+  private readonly onBack?: () => void;
   private readonly state: State = {
     formattedAddress: '',
     country: '',
@@ -148,12 +152,14 @@ export class CollectForm {
     submitFn: SubmitFn,
     onCancel: () => void,
     onComplete?: (address: AddressData) => void,
+    onBack?: () => void,
   ) {
     this.mount = mount;
     this.config = config;
     this.submitFn = submitFn;
     this.onCancel = onCancel;
     this.onComplete = onComplete;
+    this.onBack = onBack;
   }
 
   async start(): Promise<void> {
@@ -271,7 +277,7 @@ export class CollectForm {
       body.appendChild(manual);
     }
 
-    body.appendChild(this.footer('Continue', () => this.continueFromAddress()));
+    body.appendChild(this.footer('Continue', () => this.continueFromAddress(), this.onBack));
   }
 
   private renderStreetView(body: HTMLElement): void {
@@ -302,58 +308,84 @@ export class CollectForm {
     // the field degrades to free text, exactly like `stateField` does.
     this.ensureCountries();
     body.appendChild(section('Address'));
+
+    // Continue is gated on every required field; `refresh` re-evaluates it live as
+    // the user types/selects, without re-rendering the whole step (which would
+    // steal input focus). Only "Nearby landmark" is optional.
+    let continueBtn: HTMLButtonElement | null = null;
+    const isValid = () =>
+      !!(
+        this.state.country.trim() &&
+        this.state.region.trim() &&
+        this.state.city.trim() &&
+        this.state.streetName.trim() &&
+        this.state.propertyNumber.trim() &&
+        this.state.buildingColor.trim()
+      );
+    const refresh = () => { if (continueBtn) continueBtn.disabled = !isValid(); };
+
     const countryNames = this.countries?.map((c) => c.name) ?? [];
     body.appendChild(
       countryNames.length
-        ? this.selectField('Country', 'country', countryNames, () => {
-            // Country changed → any state from the old country no longer applies.
-            this.state.region = '';
-            this.render();
+        ? this.comboField('Country', 'country', countryNames, {
+            onInput: refresh,
+            onSelect: () => {
+              // Country changed → any state from the old country no longer applies.
+              this.state.region = '';
+              this.render();
+            },
           })
-        : this.textField('Country', 'country', 'Country'),
+        : this.textField('Country', 'country', 'Country', refresh),
     );
     const row = el('div', 'iq-row');
-    row.appendChild(this.stateField());
-    row.appendChild(this.textField('City', 'city', 'City'));
+    row.appendChild(this.stateField(refresh));
+    row.appendChild(this.textField('City', 'city', 'City', refresh));
     body.appendChild(row);
-    body.appendChild(this.textField('Street name', 'streetName', 'Street name'));
+    body.appendChild(this.textField('Street name', 'streetName', 'Street name', refresh));
 
     // — Building —
     body.appendChild(section('Building'));
-    body.appendChild(this.textField('House / building number', 'propertyNumber', 'e.g. 12B'));
-    body.appendChild(this.colorField());
+    body.appendChild(this.textField('House / building number', 'propertyNumber', 'e.g. 12B', refresh));
+    body.appendChild(this.textField('Building color', 'buildingColor', 'e.g. White', refresh));
     body.appendChild(this.textField('Nearby landmark / directions (optional)', 'directions', 'Nearby landmark'));
 
-    const isValid = () => !!(this.state.propertyNumber.trim() && this.state.streetName.trim() && this.state.buildingColor.trim());
-    body.appendChild(this.footer('Continue', () => { if (isValid()) { this.step = 3; this.render(); } }, () => { this.step = 0; this.render(); }));
+    const f = el('div', 'iq-footer');
+    const back = button('Back', 'iq-secondary');
+    back.onclick = () => { this.step = 0; this.render(); };
+    f.appendChild(back);
+    continueBtn = button('Continue', 'iq-primary');
+    continueBtn.disabled = !isValid();
+    continueBtn.onclick = () => { if (isValid()) { this.step = 3; this.render(); } };
+    f.appendChild(continueBtn);
+    body.appendChild(f);
   }
 
   /** A labelled text input bound to a string field of `state`. */
-  private textField(labelText: string, key: 'country' | 'region' | 'city' | 'streetName' | 'propertyNumber' | 'directions', placeholder: string): HTMLElement {
+  private textField(labelText: string, key: 'country' | 'region' | 'city' | 'streetName' | 'propertyNumber' | 'buildingColor' | 'directions', placeholder: string, onInput?: () => void): HTMLElement {
     const wrap = el('div', 'iq-field');
     wrap.appendChild(label(labelText));
     const i = inputEl(placeholder) as HTMLInputElement;
     i.value = this.state[key];
-    i.oninput = (e) => { this.state[key] = (e.target as HTMLInputElement).value; };
+    i.oninput = (e) => { this.state[key] = (e.target as HTMLInputElement).value; onInput?.(); };
     wrap.appendChild(i);
     return wrap;
   }
 
   /**
-   * The State control: a dropdown of the selected country's subdivisions when the
-   * backend has them, else a free-text field. Subdivisions are backend reference
-   * data — the SDK embeds no list of its own.
+   * The State control: a searchable combobox of the selected country's
+   * subdivisions when the backend has them, else a free-text field. Subdivisions
+   * are backend reference data — the SDK embeds no list of its own.
    */
-  private stateField(): HTMLElement {
+  private stateField(onInput?: () => void): HTMLElement {
     // Resolve the ISO code for the chosen country, then lazy-load its subdivisions.
     const code = this.countries?.find((c) => c.name === this.state.country)?.code;
     if (code) {
       this.ensureStates(code);
       const list = this.statesByCode[code];
-      if (list && list.length) return this.selectField('State', 'region', list.map((s) => s.name));
+      if (list && list.length) return this.comboField('State', 'region', list.map((s) => s.name), { onInput });
       // Loaded-but-empty (country has no subdivisions) or still loading → free text.
     }
-    return this.textField('State', 'region', 'State / province');
+    return this.textField('State', 'region', 'State / province', onInput);
   }
 
   /** Load the country list once (cached upstream); re-render when it arrives. */
@@ -387,44 +419,103 @@ export class CollectForm {
       .catch(() => { this.statesLoadingFor = null; });
   }
 
-  /** A labelled `<select>` bound to a string field of `state`. Preserves an
-   * out-of-list value (e.g. a geocoded region we don't have in our data). */
-  private selectField(labelText: string, key: 'country' | 'region', options: string[], onChange?: () => void): HTMLElement {
+  /**
+   * A searchable combobox bound to a string field of `state`. Type to filter;
+   * click or ↑/↓ + Enter to pick, Esc to close. Accepts free text too, so a
+   * geocoded value we don't have in our reference list still round-trips.
+   */
+  private comboField(
+    labelText: string,
+    key: 'country' | 'region',
+    options: string[],
+    opts?: { onInput?: () => void; onSelect?: () => void },
+  ): HTMLElement {
     const wrap = el('div', 'iq-field');
     wrap.appendChild(label(labelText));
-    const sel = document.createElement('select');
-    sel.className = 'iq-input iq-select';
-    const cur = this.state[key];
-    const list = cur && !options.includes(cur) ? [cur, ...options] : options;
-    const ph = document.createElement('option');
-    ph.value = '';
-    ph.textContent = `Select ${labelText.toLowerCase()}`;
-    sel.appendChild(ph);
-    list.forEach((o) => {
-      const op = document.createElement('option');
-      op.value = o;
-      op.textContent = o;
-      sel.appendChild(op);
-    });
-    sel.value = cur || '';
-    sel.onchange = (e) => { this.state[key] = (e.target as HTMLSelectElement).value; if (onChange) onChange(); };
-    wrap.appendChild(sel);
-    return wrap;
-  }
+    const combo = el('div', 'iq-combo');
+    const input = inputEl(`Search ${labelText.toLowerCase()}`) as HTMLInputElement;
+    input.classList.add('iq-combo-input');
+    input.value = this.state[key];
+    input.setAttribute('autocomplete', 'off');
+    input.setAttribute('role', 'combobox');
+    input.setAttribute('aria-expanded', 'false');
+    const menu = el('div', 'iq-combo-menu');
+    menu.setAttribute('role', 'listbox');
 
-  /** Building colour as a free-text field with the common colours as suggestions. */
-  private colorField(): HTMLElement {
-    const wrap = el('div', 'iq-field');
-    wrap.appendChild(label('Building color'));
-    const i = inputEl('e.g. White') as HTMLInputElement;
-    i.value = this.state.buildingColor;
-    i.setAttribute('list', 'iq-colors-list');
-    i.oninput = (e) => { this.state.buildingColor = (e.target as HTMLInputElement).value; };
-    wrap.appendChild(i);
-    const dl = document.createElement('datalist');
-    dl.id = 'iq-colors-list';
-    COLORS.forEach((c) => { const o = document.createElement('option'); o.value = c; dl.appendChild(o); });
-    wrap.appendChild(dl);
+    let activeIdx = -1;
+    let filtered: string[] = options;
+    const isOpen = () => combo.classList.contains('iq-open');
+    const close = () => { combo.classList.remove('iq-open'); input.setAttribute('aria-expanded', 'false'); activeIdx = -1; };
+    const open = () => { combo.classList.add('iq-open'); input.setAttribute('aria-expanded', 'true'); };
+
+    const renderMenu = () => {
+      const q = input.value.trim().toLowerCase();
+      filtered = q ? options.filter((o) => o.toLowerCase().includes(q)) : options;
+      menu.innerHTML = '';
+      if (!filtered.length) {
+        const empty = el('div', 'iq-combo-empty');
+        empty.textContent = 'No matches';
+        menu.appendChild(empty);
+        return;
+      }
+      filtered.forEach((o, i) => {
+        const opt = el('div', 'iq-combo-option');
+        opt.textContent = o;
+        opt.setAttribute('role', 'option');
+        if (i === activeIdx) opt.classList.add('iq-active');
+        if (o === this.state[key]) opt.classList.add('iq-selected');
+        // mousedown fires before the input's blur, so the menu is still open.
+        opt.onmousedown = (e) => { e.preventDefault(); commit(o); };
+        menu.appendChild(opt);
+      });
+    };
+
+    const commit = (val: string) => {
+      input.value = val;
+      this.state[key] = val;
+      close();
+      opts?.onInput?.();
+      opts?.onSelect?.();
+    };
+
+    input.oninput = () => {
+      this.state[key] = input.value; // free text round-trips
+      activeIdx = -1;
+      open();
+      renderMenu();
+      opts?.onInput?.();
+    };
+    input.onfocus = () => { open(); renderMenu(); };
+    input.onblur = () => { setTimeout(close, 120); };
+    input.onkeydown = (e) => {
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        if (!isOpen()) { open(); renderMenu(); }
+        if (!filtered.length) return;
+        activeIdx = e.key === 'ArrowDown'
+          ? (activeIdx + 1) % filtered.length
+          : (activeIdx - 1 + filtered.length) % filtered.length;
+        renderMenu();
+        (menu.children[activeIdx] as HTMLElement | undefined)?.scrollIntoView({ block: 'nearest' });
+      } else if (e.key === 'Enter') {
+        const pick = filtered[activeIdx];
+        if (isOpen() && pick) { e.preventDefault(); commit(pick); }
+      } else if (e.key === 'Escape') {
+        close();
+      }
+    };
+
+    const chevron = el('div', 'iq-combo-chevron');
+    chevron.innerHTML = "<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M6 9l6 6 6-6'/></svg>";
+    chevron.onmousedown = (e) => {
+      e.preventDefault();
+      if (isOpen()) { close(); } else { input.focus(); open(); renderMenu(); }
+    };
+
+    combo.appendChild(input);
+    combo.appendChild(chevron);
+    combo.appendChild(menu);
+    wrap.appendChild(combo);
     return wrap;
   }
 
@@ -436,7 +527,7 @@ export class CollectForm {
     const span = el('span', '');
     span.textContent =
       this.config.business?.consentCopy ??
-      'I consent to AddressIQ collecting my address for verification.';
+      'I consent to AddressIQ collecting my address.';
     row.appendChild(cb);
     row.appendChild(span);
     body.appendChild(row);
@@ -723,8 +814,19 @@ export function injectStyles(): void {
 .iq-label{font-size:14px;font-weight:600}
 .iq-readonly{border:1px solid #e5e7eb;border-radius:12px;padding:14px;background:#f9fafb;font-size:16px;min-height:20px}
 /* font-size must be >=16px: iOS auto-zooms the page when focusing a smaller input. */
-.iq-input{border:1px solid #d1d5db;border-radius:12px;padding:12px 14px;font-size:16px;width:100%;box-sizing:border-box;background:#fff;color:#111827}
-.iq-select{appearance:none;-webkit-appearance:none;padding-right:38px;cursor:pointer;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M6 9l6 6 6-6'/></svg>");background-repeat:no-repeat;background-position:right 12px center}
+.iq-input{border:1px solid #d1d5db;border-radius:12px;padding:12px 14px;font-size:16px;width:100%;box-sizing:border-box;background:#fff;color:#111827;transition:border-color .15s,box-shadow .15s}
+.iq-input:focus{outline:none;border-color:var(--iq-primary,#ff6b35);box-shadow:0 0 0 3px color-mix(in srgb, var(--iq-primary,#ff6b35) 22%, transparent)}
+.iq-combo{position:relative}
+.iq-combo-input{padding-right:40px}
+.iq-combo-chevron{position:absolute;top:0;right:0;height:100%;width:40px;display:flex;align-items:center;justify-content:center;color:#6b7280;cursor:pointer}
+.iq-combo-chevron svg{display:block;transition:transform .2s}
+.iq-combo.iq-open .iq-combo-chevron svg{transform:rotate(180deg)}
+.iq-combo-menu{position:absolute;z-index:30;top:calc(100% + 6px);left:0;right:0;max-height:220px;overflow-y:auto;background:#fff;border:1px solid #e5e7eb;border-radius:12px;box-shadow:0 12px 32px rgba(0,0,0,.14);padding:6px;display:none}
+.iq-combo.iq-open .iq-combo-menu{display:block}
+.iq-combo-option{padding:10px 12px;border-radius:8px;font-size:15px;line-height:1.2;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.iq-combo-option:hover,.iq-combo-option.iq-active{background:#f3f4f6}
+.iq-combo-option.iq-selected{color:var(--iq-primary,#ff6b35);font-weight:600}
+.iq-combo-empty{padding:10px 12px;font-size:14px;color:#9ca3af}
 .iq-map,.iq-pano{height:240px;border-radius:14px;border:1px solid #e5e7eb;overflow:hidden}
 .iq-map{position:relative}
 .iq-map-pin{position:absolute;left:50%;top:50%;transform:translate(-50%,-100%);pointer-events:none;z-index:5;color:var(--iq-primary,#ff6b35)}
@@ -736,6 +838,7 @@ export function injectStyles(): void {
 .iq-consent{display:flex;gap:10px;align-items:flex-start;font-size:14px}
 .iq-footer{display:flex;gap:12px;margin-top:auto}
 .iq-btn{flex:1;border:0;border-radius:var(--iq-radius,12px);padding:14px;font-size:15px;font-weight:600;cursor:pointer}
+.iq-btn:disabled{opacity:.45;cursor:not-allowed}
 .iq-primary{background:var(--iq-primary,#ff6b35);color:#fff}
 .iq-secondary{background:#f3f4f6;color:var(--iq-secondary,#111827)}
 .iq-outline .iq-primary{background:transparent;color:var(--iq-primary,#ff6b35);border:1.5px solid var(--iq-primary,#ff6b35)}
