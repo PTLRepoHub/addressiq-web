@@ -237,6 +237,21 @@ jobs:
             require('./dist/MANIFEST.json').artifacts.map(a => a.file).join('\n')
           ")"
 
+          # Cache-Control is PER TARGET. Production versions are immutable and
+          # never overwritten, so `immutable` + a 1-year TTL is safe. Staging MAY
+          # be republished at the same version — and `immutable` there is the bug
+          # behind the "blank/stale widget": once the CDN edge (Cloudflare) has
+          # cached an immutable object it never revalidates, so a later overwrite
+          # leaves DIFFERENT bytes cached per Accept-Encoding (gzip vs zstd) at the
+          # same SRI-pinned URL. A short, revalidatable TTL lets a staging
+          # republish converge across every encoding within the minute.
+          if [ "$TARGET" = "production" ]; then
+            CACHE_CONTROL='public, max-age=31536000, immutable'
+          else
+            CACHE_CONTROL='public, max-age=60, must-revalidate'
+          fi
+          echo "Cache-Control ($TARGET): $CACHE_CONTROL"
+
           upload() {  # upload <local> <key> <content-type>
             echo "  $2  ($3)"
             [ "$DRY" = "true" ] && return 0
@@ -244,7 +259,7 @@ jobs:
               --endpoint-url "$ENDPOINT" \
               --acl public-read \
               --content-type "$3" \
-              --cache-control 'public, max-age=31536000, immutable' \
+              --cache-control "$CACHE_CONTROL" \
               --only-show-errors
           }
 
